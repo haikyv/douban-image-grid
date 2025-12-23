@@ -6,6 +6,8 @@ import logging
 from bs4 import BeautifulSoup
 import datetime
 import os
+import time
+import random
 
 
 def init_logging():
@@ -34,19 +36,40 @@ def get_large_image_url(url: str, mode: str):
 
 def download_images(images_urls: list[str], cache_folder: str, mode: str) -> list[str]:
     image_paths = []
-    for image_url in images_urls:
+    for index, image_url in enumerate(images_urls):
         image_name = image_url.split('/')[-1]
         image_cache_folder = os.path.join(cache_folder, mode)
         mkdir_if_not_exists(image_cache_folder)
         image_path = os.path.join(image_cache_folder, image_name)
-        if not os.path.exists(image_path):
-            logging.info(f'Downloading {image_url} to {image_path}.')
-            response = requests.get(image_url)
-            with open(image_path, 'wb') as f:
-                f.write(response.content)
-        else:
-            logging.info(f'{image_name} already exists, skip downloading.')
-        image_paths.append(image_path)
+
+        # 检查文件是否已存在且非空
+        if os.path.exists(image_path) and os.path.getsize(image_path) > 0:
+            logging.info(f'{image_name} already exists, skip downloading. ({index + 1}/{len(images_urls)})')
+            image_paths.append(image_path)
+            continue
+
+        try:
+            logging.info(f'Downloading {image_url} to {image_path}. ({index + 1}/{len(images_urls)})')
+            response = requests.get(image_url, timeout=30)
+
+            # 检查响应状态码和内容
+            if response.status_code == 200 and len(response.content) > 0:
+                with open(image_path, 'wb') as f:
+                    f.write(response.content)
+                logging.info(f'Successfully downloaded {image_name}')
+                image_paths.append(image_path)
+            else:
+                logging.error(f'Failed to download {image_url}: Status {response.status_code}, Content-Length: {len(response.content)}')
+
+        except Exception as e:
+            logging.error(f'Error downloading {image_url}: {e}')
+            # 确保不将失败的下载加入列表
+            continue
+
+        # 添加短暂延迟，避免连续下载图片过于频繁
+        if index < len(images_urls) - 1:  # 如果不是最后一张图片
+            time.sleep(0.5)
+
     return image_paths
 
 
@@ -102,9 +125,12 @@ def get_image_urls(douban_id: str, mode: str, target_year: str, user_agent: str,
         if elements:
             for element in elements:
                 image_url = element.find('a', {'class': 'nbg'}).find('img', recursive=False)['src']
-                large_image_url = get_large_image_url(image_url, mode)
+                # 直接使用原始图片URL，避免触发反爬机制
+                # large_image_url = get_large_image_url(image_url, mode)
                 marked_date = element.find('span', {'class': 'date'}).text
                 marked_year = int(marked_date.split('-')[0])
+
+                logging.info(f'Found image {image_url} marked on {marked_date}.')
 
                 if target_year != 'all':
                     if marked_year > int(target_year):
@@ -113,7 +139,7 @@ def get_image_urls(douban_id: str, mode: str, target_year: str, user_agent: str,
                         is_finished = True
                         break
 
-                image_urls.append(large_image_url)
+                image_urls.append(image_url)
         else:
             break
 
@@ -121,6 +147,12 @@ def get_image_urls(douban_id: str, mode: str, target_year: str, user_agent: str,
             break
 
         page_index += 15
+
+        # 添加随机延迟，避免频繁请求
+        delay = random.uniform(1, 3)
+        logging.info(f'Waiting {delay:.1f} seconds before next request...')
+        time.sleep(delay)
+
     return image_urls
 
 
